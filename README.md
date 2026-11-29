@@ -1,8 +1,6 @@
 # nevachat-mcp
 
-A [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server, over stdio, that lets AI agents **read** conversations from a self-hosted Chatwoot instance for analysis and summarisation.
-
-This is a Nevacloud fork of [hugoblanc/chatwoot-mcp](https://github.com/hugoblanc/chatwoot-mcp) (MIT), hardened for use with customer data.
+A [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server by Nevacloud, over stdio, that lets AI agents **read** conversations from a self-hosted Chatwoot instance for analysis and summarisation, hardened for use with customer data.
 
 ## Security model
 
