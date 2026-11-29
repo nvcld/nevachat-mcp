@@ -1,14 +1,32 @@
 /**
  * Error handling utilities for Chatwoot API responses
+ *
+ * Messages are returned to an LLM, so they never include raw upstream
+ * response bodies, headers or tokens.
  */
+
+function isTimeout(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error.name === "TimeoutError" || error.name === "AbortError")
+  ) || (
+    typeof DOMException !== "undefined" &&
+    error instanceof DOMException &&
+    (error.name === "TimeoutError" || error.name === "AbortError")
+  );
+}
 
 /**
  * Handles and formats API errors with actionable messages
  */
 export function handleApiError(error: unknown): string {
+  if (isTimeout(error)) {
+    return "Error: Request to Chatwoot timed out. Please try again later or increase CHATWOOT_TIMEOUT_MS.";
+  }
+
   // Handle fetch errors from openapi-fetch
   if (error && typeof error === "object" && "response" in error) {
-    const response = (error as any).response;
+    const response = (error as { response?: { status?: number } }).response;
 
     if (response?.status) {
       switch (response.status) {
@@ -40,8 +58,16 @@ export function handleApiError(error: unknown): string {
     if (error.message.includes("ETIMEDOUT")) {
       return "Error: Request timed out. Please try again.";
     }
-    return `Error: ${error.message}`;
+    if (
+      ["Login failed with status", "JWT tokens expired", "No cached JWT tokens"].some((p) =>
+        error.message.startsWith(p)
+      )
+    ) {
+      return `Error: ${error.message}`;
+    }
+    // Generic: do not echo arbitrary messages that may embed upstream data.
+    return "Error: Request to Chatwoot failed. Check the server URL, credentials and network connection.";
   }
 
-  return `Error: Unexpected error occurred: ${String(error)}`;
+  return "Error: Unexpected error occurred.";
 }

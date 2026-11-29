@@ -1,11 +1,12 @@
 {
-  "name": "chatwoot-mcp-server",
-  "version": "1.0.0",
-  "description": "MCP server for Chatwoot API integration - manage conversations, contacts, and messages",
+  "name": "nevachat-mcp",
+  "version": "1.1.0",
+  "private": true,
+  "description": "Read-only MCP server for analysing Nevacloud Chatwoot conversations with AI agents",
   "type": "module",
   "main": "dist/index.js",
   "bin": {
-    "chatwoot-mcp-server": "dist/index.js"
+    "nevachat-mcp": "dist/index.js"
   },
   "files": [
     "dist",
@@ -18,9 +19,10 @@
     "clean": "rm -rf dist",
     "prepublishOnly": "npm run build",
     "generate-types": "openapi-typescript swagger.json -o src/chatwoot-types.ts",
-    "test": "vitest run",
+    "test": "vitest run test/unit",
     "test:watch": "vitest",
-    "test:ui": "vitest --ui"
+    "test:ui": "vitest --ui",
+    "test:integration": "vitest run test/chatwoot-client.test.ts"
   },
   "engines": {
     "node": ">=18"
@@ -35,21 +37,21 @@
     "ai",
     "chatbot"
   ],
-  "author": "Hugo Blanc",
+  "author": "Nevacloud (fork of hugoblanc/chatwoot-mcp, MIT)",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/hugoblanc/chatwoot-mcp.git"
+    "url": "git+https://github.com/nvcld/nevachat-mcp.git"
   },
-  "homepage": "https://github.com/hugoblanc/chatwoot-mcp#readme",
+  "homepage": "https://github.com/nvcld/nevachat-mcp#readme",
   "bugs": {
-    "url": "https://github.com/hugoblanc/chatwoot-mcp/issues"
+    "url": "https://github.com/nvcld/nevachat-mcp/issues"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.6.1",
     "dotenv": "^17.2.3",
     "openapi-fetch": "^0.12.4",
-    "zod": "^3.23.8"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

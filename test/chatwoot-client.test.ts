@@ -1,21 +1,16 @@
 /**
  * Integration tests for Chatwoot API client
  */
-import { describe, it, expect, beforeAll } from "vitest";
+import { describe, it, expect } from "vitest";
 import { createChatwootClient } from "../src/services/chatwoot-client.js";
 
-describe("Chatwoot Client - API Token Authentication", () => {
-  const baseUrl = process.env.CHATWOOT_BASE_URL!;
-  const apiToken = process.env.CHATWOOT_API_TOKEN!;
+const baseUrl = process.env.CHATWOOT_BASE_URL!;
+const apiToken = process.env.CHATWOOT_API_TOKEN!;
+const accountId = Number(process.env.CHATWOOT_TEST_ACCOUNT_ID);
+const hasEnv = Boolean(baseUrl && apiToken && Number.isInteger(accountId) && accountId > 0);
 
-  beforeAll(() => {
-    if (!baseUrl || !apiToken) {
-      throw new Error(
-        "CHATWOOT_BASE_URL and CHATWOOT_API_TOKEN must be set in .env"
-      );
-    }
-  });
-
+// Live test: skipped unless CHATWOOT_BASE_URL, CHATWOOT_API_TOKEN and CHATWOOT_TEST_ACCOUNT_ID are set
+describe.skipIf(!hasEnv)("Chatwoot Client - API Token Authentication", () => {
   it("should create a client instance with API token", async () => {
     const client = await createChatwootClient({
       baseUrl,
@@ -33,12 +28,11 @@ describe("Chatwoot Client - API Token Authentication", () => {
       apiAccessToken: apiToken,
     });
 
-    // Use account 3 as seen in the curl example
     const { data, error, response } = await client.GET(
       "/api/v1/accounts/{account_id}/conversations",
       {
         params: {
-          path: { account_id: 3 },
+          path: { account_id: accountId },
           query: { status: "open" } as any,
         },
       }
@@ -72,7 +66,7 @@ describe("Chatwoot Client - API Token Authentication", () => {
       "/api/v1/accounts/{account_id}/conversations",
       {
         params: {
-          path: { account_id: 3 },
+          path: { account_id: accountId },
           query: { status: "open" } as any,
         },
       }

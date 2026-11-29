@@ -5,12 +5,126 @@
 import { z } from "zod";
 import { getClient } from "../services/chatwoot-client.js";
 import { handleApiError } from "../services/error-handler.js";
+import { getConfig } from "../config.js";
+import {
+  UNTRUSTED_NOTICE,
+  encodeUntrusted,
+  maybeRedact,
+  redactDeep,
+  maskField,
+  truncate,
+} from "../services/sanitize.js";
 import { ResponseFormat } from "../constants.js";
 import {
   AccountIdSchema,
   PaginationSchema,
   ResponseFormatSchema,
 } from "../schemas/common.js";
+
+/** Chatwoot returns 25 conversations per page. */
+const CONVERSATIONS_PAGE_SIZE = 25;
+
+const MAX_ATTR_STRING_CHARS = 2000;
+const MAX_NAME_CHARS = 200;
+const TOO_LARGE_ERROR =
+  "output exceeded CHATWOOT_MAX_OUTPUT_CHARS; page with before/next_before or raise the limit";
+
+/**
+ * Build the tool result. JSON output is never sliced: if it does not fit it is
+ * replaced by a small valid object. Markdown is truncated as a safety net.
+ * structuredContent is kept whenever the JSON form fits, and mirrors the text.
+ */
+function finish(markdown: string | null, output: Record<string, unknown>) {
+  const max = getConfig().maxOutputChars;
+  const withNotice = { notice: UNTRUSTED_NOTICE, ...output };
+  const json = JSON.stringify(withNotice, null, 2);
+
+  if (markdown === null) {
+    if (json.length > max) {
+      const fallback = { truncated: true, notice: UNTRUSTED_NOTICE, error: TOO_LARGE_ERROR };
+      return {
+        content: [{ type: "text" as const, text: JSON.stringify(fallback, null, 2) }],
+        structuredContent: fallback,
+      };
+    }
+    return {
+      content: [{ type: "text" as const, text: json }],
+      structuredContent: withNotice,
+    };
+  }
+
+  const { text, truncated } = truncate(markdown, max);
+  const structured = truncated ? { ...withNotice, truncated: true } : withNotice;
+  const fits = JSON.stringify(structured).length <= max;
+  return {
+    content: [{ type: "text" as const, text }],
+    ...(fits ? { structuredContent: structured } : {}),
+  };
+}
+
+function textResult(text: string) {
+  const { text: capped } = truncate(text, getConfig().maxOutputChars);
+  return { content: [{ type: "text" as const, text: capped }] };
+}
+
+function errorResult(text: string) {
+  return { isError: true as const, content: [{ type: "text" as const, text }] };
+}
+
+/** Error text for the LLM: status-based message only, never the upstream body. */
+function upstreamError(response: unknown): string {
+  return handleApiError({ response });
+}
+
+/** Thrown exceptions: expose only a generic message (may carry upstream details). */
+function thrownError(error: unknown): string {
+  const msg = error instanceof Error ? error.message : "";
+  if (error instanceof Error && error.name === "RedirectRefusedError") {
+    return "Error: Chatwoot responded with a redirect, which is refused (credentials are never forwarded). Check CHATWOOT_BASE_URL.";
+  }
+  if (msg.includes("ECONNREFUSED")) {
+    return "Error: Cannot connect to Chatwoot server. Please check the base URL and network connection.";
+  }
+  if (msg.includes("ETIMEDOUT") || /abort|timeout/i.test(msg)) {
+    return "Error: Request timed out. Please try again.";
+  }
+  return "Error: Request to Chatwoot failed. Please try again later.";
+}
+
+/** Cap every string (and key) in a JSON-like value. */
+function capDeep(value: unknown, depth = 0): unknown {
+  if (depth > 8) return "[TRUNCATED]";
+  if (typeof value === "string") return truncate(value, MAX_ATTR_STRING_CHARS).text;
+  if (Array.isArray(value)) return value.map((v) => capDeep(v, depth + 1));
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[truncate(k, MAX_NAME_CHARS).text] = capDeep(v, depth + 1);
+    }
+    return out;
+  }
+  return value;
+}
+
+/** Redact (nested, incl. keys and numeric values) then cap string sizes. */
+function redactAttributes(attrs: unknown, redact: boolean): Record<string, unknown> {
+  if (!attrs || typeof attrs !== "object" || Array.isArray(attrs)) return {};
+  return capDeep(redactDeep(attrs, redact)) as Record<string, unknown>;
+}
+
+/** Redact (when enabled) and cap a short free-text field such as a name or label. */
+function safeName<T extends string | null | undefined>(value: T, redact: boolean): T {
+  if (typeof value !== "string") return value;
+  return truncate(maybeRedact(value, redact), MAX_NAME_CHARS).text as T;
+}
+
+function encodeValue(v: unknown): string {
+  return typeof v === "string" ? encodeUntrusted(v) : encodeUntrusted(JSON.stringify(v));
+}
+
+function formatTime(ts: unknown): string {
+  return typeof ts === "number" ? new Date(ts * 1000).toISOString() : "N/A";
+}
 
 /**
  * Schema for listing conversations
@@ -42,6 +156,7 @@ export type ListConversationsInput = z.infer<typeof ListConversationsSchema>;
  */
 export async function listConversations(params: ListConversationsInput) {
   try {
+    const config = getConfig();
     const client = getClient();
 
     const { data, error, response } = await client.GET(
@@ -62,31 +177,18 @@ export async function listConversations(params: ListConversationsInput) {
     );
 
     if (error || !data) {
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: handleApiError({ response, error }),
-          },
-        ],
-      };
+      return errorResult(upstreamError(response));
     }
 
     const conversations = (data as any).data?.payload || [];
     const meta = (data as any).data?.meta || {};
 
     if (conversations.length === 0) {
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: `No ${params.status} conversations found.`,
-          },
-        ],
-      };
+      return textResult(`No ${params.status} conversations found.`);
     }
 
-    // Build structured output
+    const possiblyMore = conversations.length >= CONVERSATIONS_PAGE_SIZE;
+
     const output = {
       conversations: conversations.map((conv: any) => ({
         id: conv.id,
@@ -94,14 +196,11 @@ export async function listConversations(params: ListConversationsInput) {
         status: conv.status,
         contact: {
           id: conv.meta?.sender?.id,
-          name: conv.meta?.sender?.name,
-          email: conv.meta?.sender?.email,
+          name: safeName(conv.meta?.sender?.name, config.redactPii),
+          email: maskField(conv.meta?.sender?.email, "email", config.redactPii),
         },
         assignee: conv.meta?.assignee
-          ? {
-              id: conv.meta.assignee.id,
-              name: conv.meta.assignee.name,
-            }
+          ? { id: conv.meta.assignee.id, name: safeName(conv.meta.assignee.name, config.redactPii) }
           : null,
         unread_count: conv.unread_count,
         last_activity_at: conv.last_activity_at,
@@ -113,12 +212,14 @@ export async function listConversations(params: ListConversationsInput) {
         mine_count: meta.mine_count,
         unassigned_count: meta.unassigned_count,
       },
+      next_page: possiblyMore ? params.page + 1 : null,
     };
 
-    // Format response based on requested format
-    let textContent: string;
+    let textContent: string | null;
     if (params.response_format === ResponseFormat.MARKDOWN) {
       const lines = [
+        UNTRUSTED_NOTICE,
+        "",
         `# Conversations (${params.status})`,
         "",
         `Total: ${meta.all_count || 0} | Page: ${params.page}`,
@@ -129,37 +230,31 @@ export async function listConversations(params: ListConversationsInput) {
         lines.push(`## Conversation #${conv.id}`);
         lines.push(`- **Status**: ${conv.status}`);
         lines.push(
-          `- **Contact**: ${conv.contact.name} (${conv.contact.email || "no email"})`
+          `- **Contact**: ${encodeUntrusted(conv.contact.name)} (${conv.contact.email ? encodeUntrusted(conv.contact.email) : "no email"})`
         );
         lines.push(
-          `- **Assignee**: ${conv.assignee ? conv.assignee.name : "Unassigned"}`
+          `- **Assignee**: ${conv.assignee ? encodeUntrusted(conv.assignee.name) : "Unassigned"}`
         );
         lines.push(`- **Messages**: ${conv.messages_count}`);
         lines.push(`- **Unread**: ${conv.unread_count}`);
-        lines.push(
-          `- **Last Activity**: ${new Date(conv.last_activity_at * 1000).toLocaleString()}`
-        );
+        lines.push(`- **Last Activity**: ${formatTime(conv.last_activity_at)}`);
         lines.push("");
+      }
+
+      if (possiblyMore) {
+        lines.push(
+          `More conversations are possibly available: request page ${params.page + 1} (heuristic: this page returned ${CONVERSATIONS_PAGE_SIZE} items).`
+        );
       }
 
       textContent = lines.join("\n");
     } else {
-      textContent = JSON.stringify(output, null, 2);
+      textContent = null;
     }
 
-    return {
-      content: [{ type: "text" as const, text: textContent }],
-      structuredContent: output,
-    };
+    return finish(textContent, output);
   } catch (error) {
-    return {
-      content: [
-        {
-          type: "text" as const,
-          text: handleApiError(error),
-        },
-      ],
-    };
+    return errorResult(thrownError(error));
   }
 }
 
@@ -183,6 +278,7 @@ export type GetConversationInput = z.infer<typeof GetConversationSchema>;
  */
 export async function getConversation(params: GetConversationInput) {
   try {
+    const config = getConfig();
     const client = getClient();
 
     const { data, error, response } = await client.GET(
@@ -198,17 +294,11 @@ export async function getConversation(params: GetConversationInput) {
     );
 
     if (error || !data) {
-      return {
-        content: [
-          {
-            type: "text" as const,
-            text: handleApiError({ response, error }),
-          },
-        ],
-      };
+      return errorResult(upstreamError(response));
     }
 
     const conv = data as any;
+    const redact = config.redactPii;
 
     const output = {
       id: conv.id,
@@ -216,72 +306,69 @@ export async function getConversation(params: GetConversationInput) {
       status: conv.status,
       contact: {
         id: conv.meta?.sender?.id,
-        name: conv.meta?.sender?.name,
-        email: conv.meta?.sender?.email,
-        phone_number: conv.meta?.sender?.phone_number,
+        name: safeName(conv.meta?.sender?.name, redact),
+        email: maskField(conv.meta?.sender?.email, "email", redact),
+        phone_number: maskField(conv.meta?.sender?.phone_number, "phone", redact),
       },
       assignee: conv.meta?.assignee
-        ? {
-            id: conv.meta.assignee.id,
-            name: conv.meta.assignee.name,
-            email: conv.meta.assignee.email,
-          }
+        ? { id: conv.meta.assignee.id, name: safeName(conv.meta.assignee.name, redact) }
         : null,
       unread_count: conv.unread_count,
       last_activity_at: conv.last_activity_at,
       messages_count: conv.messages_count,
-      labels: conv.labels || [],
-      custom_attributes: conv.custom_attributes || {},
+      labels: (Array.isArray(conv.labels) ? conv.labels : []).map((l: unknown) =>
+        safeName(typeof l === "string" ? l : String(l), redact)
+      ) as string[],
+      custom_attributes: redactAttributes(conv.custom_attributes, redact),
     };
 
-    let textContent: string;
+    let textContent: string | null;
     if (params.response_format === ResponseFormat.MARKDOWN) {
       const lines = [
+        UNTRUSTED_NOTICE,
+        "",
         `# Conversation #${output.id}`,
         "",
         `**Status**: ${output.status}`,
         `**Inbox ID**: ${output.inbox_id}`,
         "",
         `## Contact`,
-        `- **Name**: ${output.contact.name}`,
-        `- **Email**: ${output.contact.email || "N/A"}`,
-        `- **Phone**: ${output.contact.phone_number || "N/A"}`,
+        `- **Name**: ${encodeUntrusted(output.contact.name)}`,
+        `- **Email**: ${output.contact.email ? encodeUntrusted(output.contact.email) : "N/A"}`,
+        `- **Phone**: ${output.contact.phone_number ? encodeUntrusted(output.contact.phone_number) : "N/A"}`,
         "",
         `## Assignee`,
-        output.assignee
-          ? `- **Name**: ${output.assignee.name}\n- **Email**: ${output.assignee.email}`
-          : "- Unassigned",
+        output.assignee ? `- **Name**: ${encodeUntrusted(output.assignee.name)}` : "- Unassigned",
         "",
         `## Statistics`,
         `- **Messages**: ${output.messages_count}`,
         `- **Unread**: ${output.unread_count}`,
-        `- **Last Activity**: ${new Date(output.last_activity_at * 1000).toLocaleString()}`,
+        `- **Last Activity**: ${formatTime(output.last_activity_at)}`,
         "",
       ];
 
       if (output.labels.length > 0) {
         lines.push(`## Labels`);
-        lines.push(`- ${output.labels.join(", ")}`);
+        lines.push(`- ${output.labels.map((l) => encodeUntrusted(l)).join(", ")}`);
+        lines.push("");
+      }
+
+      const attrEntries = Object.entries(output.custom_attributes);
+      if (attrEntries.length > 0) {
+        lines.push(`## Custom Attributes`);
+        for (const [k, v] of attrEntries) {
+          lines.push(`- ${encodeUntrusted(k)}: ${encodeValue(v)}`);
+        }
         lines.push("");
       }
 
       textContent = lines.join("\n");
     } else {
-      textContent = JSON.stringify(output, null, 2);
+      textContent = null;
     }
 
-    return {
-      content: [{ type: "text" as const, text: textContent }],
-      structuredContent: output,
-    };
+    return finish(textContent, output);
   } catch (error) {
-    return {
-      content: [
-        {
-          type: "text" as const,
-          text: handleApiError(error),
-        },
-      ],
-    };
+    return errorResult(thrownError(error));
   }
 }

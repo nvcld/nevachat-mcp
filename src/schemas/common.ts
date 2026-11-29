@@ -3,7 +3,7 @@
  */
 
 import { z } from "zod";
-import { ResponseFormat, DEFAULT_LIMIT, MAX_LIMIT } from "../constants.js";
+import { ResponseFormat } from "../constants.js";
 
 /**
  * Pagination schema for list operations

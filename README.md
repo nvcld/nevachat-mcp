@@ -1,228 +1,110 @@
-# Chatwoot MCP Server
+# nevachat-mcp
 
-Model Context Protocol (MCP) server for Chatwoot API integration. Enables AI assistants to manage customer conversations, messages, and contacts in Chatwoot.
+A [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server, over stdio, that lets AI agents **read** conversations from a self-hosted Chatwoot instance for analysis and summarisation.
 
-## Features
+This is a Nevacloud fork of [hugoblanc/chatwoot-mcp](https://github.com/hugoblanc/chatwoot-mcp) (MIT), hardened for use with customer data.
 
-- **Conversations Management**: List, filter, and retrieve conversation details
-- **Message Operations**: Read message history and send new messages
-- **Type-Safe**: Built with TypeScript using OpenAPI-generated types
-- **Flexible Auth**: Supports both API token (recommended) and JWT authentication
+## Security model
 
-## Tools Provided
+Customer chats are untrusted input and contain personal data. Defaults are conservative:
 
-### Conversations
+- **Read-only by default.** Only list/get tools are registered.
+- **Writes are opt-in and narrow.** With `CHATWOOT_ENABLE_WRITE=true`, `chatwoot_create_message` is registered, and it can only create **private internal notes**. Public replies and incoming messages are not possible through this server.
+- **PII redaction on by default** (`CHATWOOT_REDACT_PII=true`). Best-effort regex matching, applied to message content, sender names, contact and assignee names, labels, and custom attributes (nested values, numeric values and object keys included). Contact email/phone fields are masked outright, and assignee emails are never output. What is caught:
+  - emails (bounded local-part/domain lengths)
+  - phone numbers starting with `+`, `0` or `62` (separators allowed, trailing period allowed), and bare Indonesian mobiles written with separators such as `812-3456-7890`
+  - 16-digit numbers (NIK / card numbers, plain or grouped by 4)
+  - `Bearer ...` / `Basic ...` tokens
+  - key/value and natural-language secrets such as `password: x`, `api_key=x`, `password is x`, `kata sandi saya adalah x` (also `token`, `pin`, `otp`, `secret`, `private key`)
 
-- `chatwoot_list_conversations` - List conversations with filtering (status, assignee, inbox)
-- `chatwoot_get_conversation` - Get detailed info for a specific conversation
+  **Known gaps** (do not treat output as anonymised): person names are kept unless they contain one of the patterns above; postal addresses; numbers without separators that do not start with `+`/`0`/`62`; secrets phrased differently from the patterns; non-Latin scripts; and text beyond 100,000 characters per field, which is cut before redaction runs.
+- **Untrusted-content framing.** Customer text in markdown output is JSON-string-encoded and prefixed with a notice. JSON output (and `structuredContent`) carries the same text in a top-level `notice` field. This reduces the chance of prompt injection but cannot eliminate it. Keep the agent's other tools minimal.
+- **Redirects are refused.** Requests use `redirect: "error"`, so an HTTP redirect is never followed (the API token / JWT headers are never forwarded to another location) and is reported as a non-retryable error. Point `CHATWOOT_BASE_URL` at the final URL.
+- **Attachments:** URLs are never output.
+- **HTTPS required** for `CHATWOOT_BASE_URL` (plain HTTP is accepted only for localhost, or with `CHATWOOT_ALLOW_INSECURE_HTTP=true`).
+- **Timeouts and bounded output:** every request has a timeout; GET requests are retried up to 2 times on 429/502/503/504 or network errors (Retry-After honoured, capped at 10 s); non-GET requests are never retried. Output size and message count are capped. `response_format=json` always returns valid JSON: long messages are shortened, the oldest messages are dropped to fit, and if it still cannot fit a small `{truncated, notice, error}` object is returned (use `before` / `next_before` to page).
+- **Errors** returned to the model do not include raw upstream response bodies.
+- **Token cache:** JWT mode caches tokens in `~/.chatwoot-mcp/tokens.json` (directory 0700, file 0600, written atomically).
 
-### Messages
+### Recommended setup
 
-- `chatwoot_list_messages` - List all messages in a conversation
-- `chatwoot_create_message` - Send a message or create an internal note
+Create a **dedicated, low-privilege Chatwoot agent account** (not an administrator) assigned only to the inboxes the agent needs to see, and use **its API access token** (`CHATWOOT_API_TOKEN`). Prefer the token over email/password: it needs no password in the environment and can be revoked independently. Chatwoot enforces inbox scoping server-side, so this limits what the server can read regardless of this code.
 
-## Installation
+## Installation (from source)
 
-### Via npm (recommended)
-
-```bash
-npx chatwoot-mcp-server
-```
-
-Or install globally:
-
-```bash
-npm install -g chatwoot-mcp-server
-chatwoot-mcp-server
-```
-
-### From source
+Requires Node.js 18 or newer (developed on Node 22).
 
 ```bash
-git clone https://github.com/hugoblanc/chatwoot-mcp.git
-cd chatwoot-mcp
-npm install
+git clone https://github.com/nvcld/nevachat-mcp.git
+cd nevachat-mcp
+npm ci --legacy-peer-deps
 npm run build
 ```
 
+`--legacy-peer-deps` was needed in our environment because plain `npm install` crashed with an npm arborist error. The package is marked `private`, so it is not published to npm.
+
 ## Configuration
 
-### Recommended: API Access Token
+Environment variables (a `.env` file in the working directory is also loaded; see `.env.example`):
 
-The simplest method using your Chatwoot API token (no expiration).
+| Variable | Default | Description |
+|---|---|---|
+| `CHATWOOT_BASE_URL` | required | Chatwoot URL, https required |
+| `CHATWOOT_API_TOKEN` | - | API access token (recommended). Either this or `CHATWOOT_EMAIL` is required |
+| `CHATWOOT_EMAIL` | - | JWT login email (fallback) |
+| `CHATWOOT_PASSWORD` | - | JWT login password (only needed for first login and refresh) |
+| `CHATWOOT_ENABLE_WRITE` | `false` | Register `chatwoot_create_message` (private notes only) |
+| `CHATWOOT_REDACT_PII` | `true` | Best-effort PII/secret redaction |
+| `CHATWOOT_TIMEOUT_MS` | `15000` | Per-request timeout, allowed 1000-120000 |
+| `CHATWOOT_MAX_OUTPUT_CHARS` | `50000` | Max characters per tool response, allowed 5000-500000 |
+| `CHATWOOT_MAX_MESSAGES` | `500` | Max messages fetched per `chatwoot_list_messages` call, allowed 20-2000 |
+| `CHATWOOT_ALLOW_INSECURE_HTTP` | `false` | Allow `http://` for non-local hosts (not recommended) |
 
-**Get your API token:**
-1. Log in to your Chatwoot account
-2. Click your avatar → Profile Settings
-3. Scroll to bottom → Copy your "Access Token"
+Booleans accept `1/true/yes/on` and `0/false/no/off`.
 
-**Configure `.env`:**
-```bash
-CHATWOOT_BASE_URL="https://your-chatwoot-instance.com"
-CHATWOOT_API_TOKEN="your_api_token_here"
-```
-
-### Alternative: JWT Authentication
-
-Use email/password if API tokens don't work on your instance (requires password for token refresh).
-
-```bash
-CHATWOOT_BASE_URL="https://your-chatwoot-instance.com"
-CHATWOOT_EMAIL="your@email.com"
-CHATWOOT_PASSWORD="your_password"
-```
-
-**Note:** JWT tokens expire and require the password for auto-refresh.
-
-### Important for Self-Hosted Instances
-
-If using nginx as reverse proxy (e.g., CapRover), add this to nginx config to support API tokens:
-
-```nginx
-server {
-    ...
-    underscores_in_headers on;  # Required for api_access_token header
-    ...
-}
-```
-
-## Usage
-
-### Using with Claude Code
-
-```bash
-claude mcp add chatwoot \
-  -e CHATWOOT_BASE_URL="https://your-instance.com" \
-  -e CHATWOOT_API_TOKEN="your_token" \
-  -- npx chatwoot-mcp-server
-```
-
-### Using with Claude Desktop
-
-Add to `~/Library/Application Support/Claude/claude_desktop_config.json`:
+### MCP client configuration
 
 ```json
 {
   "mcpServers": {
-    "chatwoot": {
-      "command": "npx",
-      "args": ["chatwoot-mcp-server"],
+    "nevachat": {
+      "command": "node",
+      "args": ["/path/to/nevachat-mcp/dist/index.js"],
       "env": {
-        "CHATWOOT_BASE_URL": "https://your-chatwoot-instance.com",
-        "CHATWOOT_API_TOKEN": "your_api_token"
+        "CHATWOOT_BASE_URL": "https://chat.example.com",
+        "CHATWOOT_API_TOKEN": "your-agent-api-token"
       }
     }
   }
 }
 ```
 
-### Development Mode (from source)
+### Self-hosted behind nginx
 
-```bash
-npm run dev
+The token is sent in the `api_access_token` header, which contains underscores. nginx drops such headers by default, which shows up as 401 errors. Add to the relevant `server` block:
+
+```nginx
+underscores_in_headers on;
 ```
 
-## Example Queries
+## Tools
 
-Once connected, you can ask Claude things like:
+- `chatwoot_list_conversations` - list conversations with filters (status, assignee, inbox)
+- `chatwoot_get_conversation` - details of one conversation
+- `chatwoot_list_messages` - messages of a conversation, paged back through the full history up to `CHATWOOT_MAX_MESSAGES`
+- `chatwoot_create_message` - only when `CHATWOOT_ENABLE_WRITE=true`; private internal notes only
 
-- "Show me all open conversations in account 3"
-- "What are the details of conversation #123?"
-- "List all messages in conversation #456"
-- "Send a reply to conversation #789 saying 'Thank you for contacting us!'"
-- "Add an internal note to conversation #101 about the customer's issue"
+Check the tool schemas exposed by the server for exact parameters.
 
 ## Testing
 
-Run integration tests:
-
 ```bash
-npm test
+npm test                  # unit tests only, no network needed
+npm run test:integration  # live test against a real Chatwoot
 ```
 
-Watch mode:
-```bash
-npm run test:watch
-```
+The integration test is skipped unless `CHATWOOT_BASE_URL`, `CHATWOOT_API_TOKEN` and `CHATWOOT_TEST_ACCOUNT_ID` are set.
 
-## Project Structure
+## Credits and license
 
-```
-chatwoot-mcp-server/
-├── src/
-│   ├── index.ts                  # Main server entry point
-│   ├── constants.ts              # Shared constants
-│   ├── chatwoot-types.ts         # Generated OpenAPI types
-│   ├── services/
-│   │   ├── chatwoot-client.ts    # API client with auth
-│   │   ├── chatwoot-auth.ts      # JWT authentication
-│   │   ├── token-cache.ts        # JWT token caching
-│   │   └── error-handler.ts      # Error handling utilities
-│   ├── schemas/
-│   │   └── common.ts             # Shared Zod schemas
-│   └── tools/
-│       ├── conversations.ts      # Conversation tools
-│       └── messages.ts           # Message tools
-├── test/                         # Integration tests
-├── swagger.json                  # Chatwoot OpenAPI spec
-└── package.json
-```
-
-## Development
-
-### Regenerating Types
-
-If the Chatwoot API changes, regenerate types:
-
-```bash
-npm run generate-types
-```
-
-### Adding New Tools
-
-1. Create a new file in `src/tools/`
-2. Define Zod schemas for input validation
-3. Implement the tool function
-4. Register the tool in `src/index.ts`
-
-### Building
-
-```bash
-npm run build
-```
-
-Builds TypeScript to JavaScript in the `dist/` directory.
-
-## Troubleshooting
-
-### API Token Returns 401
-
-If using a self-hosted instance with nginx, ensure `underscores_in_headers on;` is set in your nginx config. This is required because `api_access_token` contains underscores.
-
-### JWT Tokens Expire
-
-If using JWT authentication, tokens expire (typically after 2 weeks). Keep `CHATWOOT_PASSWORD` in `.env` for automatic refresh, or switch to API token authentication.
-
-## Tech Stack
-
-- **TypeScript** - Type-safe development
-- **openapi-fetch** - Type-safe API client
-- **openapi-typescript** - Generate types from OpenAPI spec
-- **Zod** - Runtime input validation
-- **@modelcontextprotocol/sdk** - MCP server framework
-- **Vitest** - Testing framework
-
-## License
-
-MIT
-
-## Contributing
-
-Contributions are welcome! Additional tools that could be added:
-
-- Contact management (create, update, search)
-- Team and agent operations
-- Inbox configuration
-- Labels and custom attributes
-- Reports and analytics
-- Bulk operations
+Based on [hugoblanc/chatwoot-mcp](https://github.com/hugoblanc/chatwoot-mcp) by Hugo Blanc. Released under the MIT license, as upstream.

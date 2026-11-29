@@ -25,22 +25,37 @@ export interface ChatwootLoginCredentials {
  */
 export async function loginToChatwoot(
   baseUrl: string,
-  credentials: ChatwootLoginCredentials
+  credentials: ChatwootLoginCredentials,
+  options: { timeoutMs?: number; fetch?: typeof fetch } = {}
 ): Promise<ChatwootAuthTokens> {
-  const response = await fetch(`${baseUrl}/auth/sign_in`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      email: credentials.email,
-      password: credentials.password,
-    }),
-  });
+  const doFetch = options.fetch ?? fetch;
+  let response: Response;
+  try {
+    response = await doFetch(`${baseUrl}/auth/sign_in`, {
+      signal: AbortSignal.timeout(options.timeoutMs ?? 15_000),
+      method: "POST",
+      // Never forward the email/password to wherever a redirect points.
+      redirect: "error",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        email: credentials.email,
+        password: credentials.password,
+      }),
+    });
+  } catch (err) {
+    const name = (err as Error)?.name;
+    if (name === "TimeoutError" || name === "AbortError") throw err;
+    throw new Error(
+      "Login failed with status 3xx or network error (redirects are refused; check CHATWOOT_BASE_URL)"
+    );
+  }
 
   if (!response.ok) {
-    const error = await response.text();
-    throw new Error(`Login failed: ${response.status} ${error}`);
+    // Never include the upstream body: it may echo credentials or internals.
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error(`Login failed with status ${response.status}`);
   }
 
   // Extract tokens from response headers
