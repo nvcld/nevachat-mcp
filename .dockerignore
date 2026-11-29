@@ -1,0 +1,14 @@
+.git
+.github
+.hermes
+node_modules
+dist
+coverage
+test
+*.log
+.env
+.env.*
+!.env.example
+IDEA.md
+Dockerfile
+.dockerignore

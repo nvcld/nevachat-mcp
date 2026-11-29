@@ -43,6 +43,74 @@ npm run build
 
 `--legacy-peer-deps` was needed in our environment because plain `npm install` crashed with an npm arborist error. The package is marked `private`, so it is not published to npm.
 
+## Installation (Docker)
+
+The image runs the same stdio MCP server as a non-root user, with only production dependencies and the compiled JavaScript inside.
+
+### 1. Build the image
+
+```bash
+git clone https://github.com/nvcld/nevachat-mcp.git
+cd nevachat-mcp
+docker build -t nevachat-mcp:latest .
+```
+
+### 2. Create an env file
+
+Keep it outside the repository and readable only by you:
+
+```bash
+install -m 600 /dev/null ~/.config/nevachat-mcp.env
+```
+
+Add the configuration to that file (all variables from [Configuration](#configuration) work):
+
+```bash
+CHATWOOT_BASE_URL=https://chat.example.com
+CHATWOOT_API_TOKEN=your-agent-api-token
+```
+
+Write values **without quotes**. `docker run --env-file` passes quotes through literally, so `CHATWOOT_BASE_URL="https://..."` would fail URL validation.
+
+### 3. Point your MCP client at the container
+
+```json
+{
+  "mcpServers": {
+    "nevachat": {
+      "command": "docker",
+      "args": [
+        "run", "-i", "--rm",
+        "--env-file", "/home/you/.config/nevachat-mcp.env",
+        "--read-only", "--tmpfs", "/tmp",
+        "--cap-drop", "ALL",
+        "--security-opt", "no-new-privileges",
+        "--memory", "256m",
+        "nevachat-mcp:latest"
+      ]
+    }
+  }
+}
+```
+
+- `-i` is required: MCP talks over stdin/stdout. Do **not** add `-t`, because a TTY corrupts the protocol stream.
+- `--rm` removes the container when the client disconnects. The client starts a fresh container for each session.
+- `--read-only`, `--cap-drop ALL`, `no-new-privileges` and `--memory` are optional hardening. The server needs no writable filesystem when using `CHATWOOT_API_TOKEN`. With email/password login the JWT cache cannot be saved on a read-only filesystem, so it logs in again on each start.
+- Use an absolute path for `--env-file`; MCP clients usually don't expand `~`.
+
+### Chatwoot on the same host
+
+Inside the container, `localhost` is the container itself, not the host. Use Chatwoot's public `https://` URL. If Chatwoot is only reachable locally, add `"--network", "host"` (Linux only) to the args and use `http://127.0.0.1:<port>`; plain http is accepted only for localhost.
+
+### Updating
+
+```bash
+git pull
+docker build -t nevachat-mcp:latest .
+```
+
+New MCP sessions pick up the new image; running sessions keep the old one until they restart.
+
 ## Configuration
 
 Environment variables (a `.env` file in the working directory is also loaded; see `.env.example`):

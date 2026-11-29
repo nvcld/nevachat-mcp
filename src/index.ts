@@ -6,7 +6,9 @@
 import dotenv from "dotenv";
 
 // Load environment variables from .env file (for development)
-dotenv.config();
+// quiet: dotenv 17 otherwise logs a banner to STDOUT, which corrupts the
+// MCP JSON-RPC stream (stdout must carry protocol messages only).
+dotenv.config({ quiet: true });
 
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { ConfigError, loadConfig, setConfig } from "./config.js";
