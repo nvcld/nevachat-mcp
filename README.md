@@ -43,10 +43,10 @@ npm run build
 
 ## Installation (Docker)
 
-The container runs an HTTP server on port 3000. Put nginx in front for HTTPS; AI agents connect to nginx.
+The container runs an HTTP server on port 3001 (Chatwoot itself usually uses 3000). Put nginx in front for HTTPS; AI agents connect to nginx.
 
 ```
-AI agent --HTTPS--> nginx --> 127.0.0.1:3000 (container) --> Chatwoot
+AI agent --HTTPS--> nginx --> 127.0.0.1:3001 (container) --> Chatwoot
 ```
 
 **1. Build**
@@ -71,12 +71,12 @@ MCP_AUTH_TOKEN=paste-output-of-openssl-rand-hex-32
 
 ```bash
 docker run -d --name nevachat-mcp --restart unless-stopped \
-  -p 127.0.0.1:3000:3000 \
+  -p 127.0.0.1:3001:3001 \
   --env-file /etc/nevachat-mcp.env \
   nevachat-mcp
 ```
 
-Check it: `curl http://127.0.0.1:3000/healthz` prints `ok`.
+Check it: `curl http://127.0.0.1:3001/healthz` prints `ok`.
 
 `127.0.0.1:` keeps the port reachable only from this host, so traffic must go through nginx.
 
@@ -84,7 +84,7 @@ Check it: `curl http://127.0.0.1:3000/healthz` prints `ok`.
 
 ```nginx
 location = /mcp {
-    proxy_pass http://127.0.0.1:3000;
+    proxy_pass http://127.0.0.1:3001;
     proxy_http_version 1.1;
     proxy_set_header Host $host;
     proxy_read_timeout 120s;
@@ -139,7 +139,7 @@ Environment variables (a `.env` file in the working directory is also loaded; se
 | `MCP_TRANSPORT` | `stdio` (`http` in Docker) | `stdio`: launched by the MCP client. `http`: long-running server |
 | `MCP_AUTH_TOKEN` | - | Required in `http` mode, at least 32 characters. Clients send `Authorization: Bearer <token>` |
 | `MCP_HTTP_HOST` | `127.0.0.1` (`0.0.0.0` in Docker) | `http` mode listen address |
-| `MCP_HTTP_PORT` | `3000` | `http` mode listen port |
+| `MCP_HTTP_PORT` | `3001` | `http` mode listen port |
 
 Booleans accept `1/true/yes/on` and `0/false/no/off`.
 

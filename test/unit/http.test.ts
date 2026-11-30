@@ -61,11 +61,11 @@ describe("config for http transport", () => {
     expect(() => loadConfig({ ...env, MCP_AUTH_TOKEN: "short" })).toThrow(/at least 32/);
   });
 
-  it("defaults to stdio and localhost:3000", () => {
+  it("defaults to stdio and localhost:3001", () => {
     const c = loadConfig({ CHATWOOT_BASE_URL: env.CHATWOOT_BASE_URL, CHATWOOT_API_TOKEN: "t" });
     expect(c.transport).toBe("stdio");
     expect(c.httpHost).toBe("127.0.0.1");
-    expect(c.httpPort).toBe(3000);
+    expect(c.httpPort).toBe(3001);
   });
 
   it("rejects unknown transports", () => {

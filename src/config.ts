@@ -42,7 +42,7 @@ export const CONFIG_DEFAULTS = {
   maxOutputChars: 50_000,
   maxMessages: 500,
   httpHost: "127.0.0.1",
-  httpPort: 3000,
+  httpPort: 3001,
 } as const;
 
 /** Minimum length for MCP_AUTH_TOKEN (e.g. `openssl rand -hex 32` gives 64). */

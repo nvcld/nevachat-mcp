@@ -14,7 +14,7 @@ const base: AppConfig = {
   maxMessages: 500,
   transport: "stdio",
   httpHost: "127.0.0.1",
-  httpPort: 3000,
+  httpPort: 3001,
 };
 
 const clients: Client[] = [];
