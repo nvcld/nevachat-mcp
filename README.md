@@ -84,6 +84,11 @@ Check it: `curl http://127.0.0.1:3001/healthz` prints `ok`.
 
 ```nginx
 location = /mcp {
+    # Recommended: only known IPs / VPN may reach the endpoint
+    allow 203.0.113.10;     # e.g. AI agent server
+    allow 10.8.0.0/24;      # e.g. VPN subnet
+    deny  all;
+
     proxy_pass http://127.0.0.1:3001;
     proxy_http_version 1.1;
     proxy_set_header Host $host;
@@ -91,6 +96,8 @@ location = /mcp {
     client_max_body_size 1m;
 }
 ```
+
+**Restrict by IP.** The endpoint returns customer chat data. The bearer token is the only other protection, so limit `/mcp` to the IPs of your AI agent servers or your VPN subnet with `allow`/`deny` as above (replace the example addresses). Blocked clients get `403` from nginx and never reach the server. If nginx sits behind a CDN or load balancer, configure `set_real_ip_from`/`real_ip_header` first, otherwise `allow` sees the proxy's IP instead of the client's.
 
 **5. Connect your AI agent**
 
