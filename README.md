@@ -1,6 +1,6 @@
 # nevachat-mcp
 
-A [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server by Nevacloud, over stdio, that lets AI agents **read** conversations from a self-hosted Chatwoot instance for analysis and summarisation, hardened for use with customer data.
+A [Model Context Protocol](https://modelcontextprotocol.io) (MCP) server by Nevacloud, over stdio or HTTP, that lets AI agents **read** conversations from a self-hosted Chatwoot instance for analysis and summarisation, hardened for use with customer data.
 
 ## Security model
 
@@ -43,71 +43,82 @@ npm run build
 
 ## Installation (Docker)
 
-The image runs the same stdio MCP server as a non-root user, with only production dependencies and the compiled JavaScript inside.
+The container runs an HTTP server on port 3000. Put nginx in front for HTTPS; AI agents connect to nginx.
 
-### 1. Build the image
+```
+AI agent --HTTPS--> nginx --> 127.0.0.1:3000 (container) --> Chatwoot
+```
+
+**1. Build**
 
 ```bash
 git clone https://github.com/nvcld/nevachat-mcp.git
 cd nevachat-mcp
-docker build -t nevachat-mcp:latest .
+docker build -t nevachat-mcp .
 ```
 
-### 2. Create an env file
-
-Keep it outside the repository and readable only by you:
-
-```bash
-install -m 600 /dev/null ~/.config/nevachat-mcp.env
-```
-
-Add the configuration to that file (all variables from [Configuration](#configuration) work):
+**2. Create `/etc/nevachat-mcp.env`** (`chmod 600`, values without quotes)
 
 ```bash
 CHATWOOT_BASE_URL=https://chat.example.com
-CHATWOOT_API_TOKEN=your-agent-api-token
+CHATWOOT_API_TOKEN=your-chatwoot-agent-token
+MCP_AUTH_TOKEN=paste-output-of-openssl-rand-hex-32
 ```
 
-Write values **without quotes**. `docker run --env-file` passes quotes through literally, so `CHATWOOT_BASE_URL="https://..."` would fail URL validation.
+`MCP_AUTH_TOKEN` is the password AI agents must send. Generate it with `openssl rand -hex 32`.
 
-### 3. Point your MCP client at the container
+**3. Run**
+
+```bash
+docker run -d --name nevachat-mcp --restart unless-stopped \
+  -p 127.0.0.1:3000:3000 \
+  --env-file /etc/nevachat-mcp.env \
+  nevachat-mcp
+```
+
+Check it: `curl http://127.0.0.1:3000/healthz` prints `ok`.
+
+`127.0.0.1:` keeps the port reachable only from this host, so traffic must go through nginx.
+
+**4. nginx** (inside your HTTPS `server` block only; never proxy `/mcp` over plain http, the token travels in a header)
+
+```nginx
+location = /mcp {
+    proxy_pass http://127.0.0.1:3000;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_read_timeout 120s;
+    client_max_body_size 1m;
+}
+```
+
+**5. Connect your AI agent**
+
+Endpoint `https://your-nginx-host/mcp`, with header `Authorization: Bearer <MCP_AUTH_TOKEN>`. Most MCP clients take something like:
 
 ```json
 {
   "mcpServers": {
     "nevachat": {
-      "command": "docker",
-      "args": [
-        "run", "-i", "--rm",
-        "--env-file", "/home/you/.config/nevachat-mcp.env",
-        "--read-only", "--tmpfs", "/tmp",
-        "--cap-drop", "ALL",
-        "--security-opt", "no-new-privileges",
-        "--memory", "256m",
-        "nevachat-mcp:latest"
-      ]
+      "url": "https://your-nginx-host/mcp",
+      "headers": { "Authorization": "Bearer your-mcp-auth-token" }
     }
   }
 }
 ```
 
-- `-i` is required: MCP talks over stdin/stdout. Do **not** add `-t`, because a TTY corrupts the protocol stream.
-- `--rm` removes the container when the client disconnects. The client starts a fresh container for each session.
-- `--read-only`, `--cap-drop ALL`, `no-new-privileges` and `--memory` are optional hardening. The server needs no writable filesystem when using `CHATWOOT_API_TOKEN`. With email/password login the JWT cache cannot be saved on a read-only filesystem, so it logs in again on each start.
-- Use an absolute path for `--env-file`; MCP clients usually don't expand `~`.
+The exact format depends on the client; look for "Streamable HTTP" or "remote MCP server" in its docs.
 
-### Chatwoot on the same host
+**Update:** `git pull && docker build -t nevachat-mcp . && docker stop nevachat-mcp && docker rm nevachat-mcp`, then run step 3 again.
 
-Inside the container, `localhost` is the container itself, not the host. Use Chatwoot's public `https://` URL. If Chatwoot is only reachable locally, add `"--network", "host"` (Linux only) to the args and use `http://127.0.0.1:<port>`; plain http is accepted only for localhost.
+**Notes**
 
-### Updating
-
-```bash
-git pull
-docker build -t nevachat-mcp:latest .
-```
-
-New MCP sessions pick up the new image; running sessions keep the old one until they restart.
+- Optional hardening for step 3: add `--read-only --cap-drop ALL --security-opt no-new-privileges --memory 256m`. Works with `CHATWOOT_API_TOKEN`; with email/password login the token cache can't be saved, so it logs in on every start.
+- Chatwoot on the same host: inside the container `localhost` is the container, not the host. Use Chatwoot's public `https://` URL.
+- Testing with curl: send `Accept: application/json, text/event-stream` and `Content-Type: application/json`, or the MCP layer answers 406/415.
+- Anyone who can run `docker inspect` (root, `docker` group) can read both tokens. Rotate `MCP_AUTH_TOKEN` by editing the env file and re-running step 3.
+- Limits built in: 1 MB request body, 32 concurrent requests (then `503`), 30s to receive a request. For extra protection add nginx `limit_req` on `/mcp`.
+- Prefer stdio in Docker? `docker run -i --rm -e MCP_TRANSPORT=stdio --env-file /etc/nevachat-mcp.env nevachat-mcp` (no `MCP_AUTH_TOKEN` needed).
 
 ## Configuration
 
@@ -125,10 +136,14 @@ Environment variables (a `.env` file in the working directory is also loaded; se
 | `CHATWOOT_MAX_OUTPUT_CHARS` | `50000` | Max characters per tool response, allowed 5000-500000 |
 | `CHATWOOT_MAX_MESSAGES` | `500` | Max messages fetched per `chatwoot_list_messages` call, allowed 20-2000 |
 | `CHATWOOT_ALLOW_INSECURE_HTTP` | `false` | Allow `http://` for non-local hosts (not recommended) |
+| `MCP_TRANSPORT` | `stdio` (`http` in Docker) | `stdio`: launched by the MCP client. `http`: long-running server |
+| `MCP_AUTH_TOKEN` | - | Required in `http` mode, at least 32 characters. Clients send `Authorization: Bearer <token>` |
+| `MCP_HTTP_HOST` | `127.0.0.1` (`0.0.0.0` in Docker) | `http` mode listen address |
+| `MCP_HTTP_PORT` | `3000` | `http` mode listen port |
 
 Booleans accept `1/true/yes/on` and `0/false/no/off`.
 
-### MCP client configuration
+### MCP client configuration (stdio, from source)
 
 ```json
 {
@@ -145,9 +160,9 @@ Booleans accept `1/true/yes/on` and `0/false/no/off`.
 }
 ```
 
-### Self-hosted behind nginx
+### Chatwoot itself behind nginx
 
-The token is sent in the `api_access_token` header, which contains underscores. nginx drops such headers by default, which shows up as 401 errors. Add to the relevant `server` block:
+This is about the nginx in front of **Chatwoot**, not the one in front of this server. The Chatwoot token is sent in the `api_access_token` header, which contains underscores. nginx drops such headers by default, which shows up as 401 errors. Add to the relevant `server` block:
 
 ```nginx
 underscores_in_headers on;

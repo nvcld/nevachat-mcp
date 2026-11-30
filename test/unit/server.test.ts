@@ -12,6 +12,9 @@ const base: AppConfig = {
   timeoutMs: 15000,
   maxOutputChars: 50000,
   maxMessages: 500,
+  transport: "stdio",
+  httpHost: "127.0.0.1",
+  httpPort: 3000,
 };
 
 const clients: Client[] = [];

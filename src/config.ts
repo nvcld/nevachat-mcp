@@ -20,6 +20,14 @@ export interface AppConfig {
   maxOutputChars: number;
   /** Hard cap on messages fetched per list_messages call. */
   maxMessages: number;
+  /** "stdio" (default, launched by the MCP client) or "http" (long-running server). */
+  transport: "stdio" | "http";
+  /** HTTP mode: listen address. Default 127.0.0.1 (the Docker image sets 0.0.0.0). */
+  httpHost: string;
+  /** HTTP mode: listen port. */
+  httpPort: number;
+  /** HTTP mode: bearer token MCP clients must send. Required in HTTP mode. */
+  authToken?: string;
 }
 
 export class ConfigError extends Error {
@@ -33,12 +41,18 @@ export const CONFIG_DEFAULTS = {
   timeoutMs: 15_000,
   maxOutputChars: 50_000,
   maxMessages: 500,
+  httpHost: "127.0.0.1",
+  httpPort: 3000,
 } as const;
+
+/** Minimum length for MCP_AUTH_TOKEN (e.g. `openssl rand -hex 32` gives 64). */
+export const MIN_AUTH_TOKEN_LENGTH = 32;
 
 export const CONFIG_BOUNDS = {
   timeoutMs: [1_000, 120_000],
   maxOutputChars: [5_000, 500_000],
   maxMessages: [20, 2_000],
+  httpPort: [1, 65_535],
 } as const;
 
 type Env = Record<string, string | undefined>;
@@ -99,6 +113,22 @@ export function loadConfig(env: Env = process.env): AppConfig {
     throw new ConfigError("Either CHATWOOT_API_TOKEN or CHATWOOT_EMAIL must be provided");
   }
 
+  const transportRaw = (env.MCP_TRANSPORT ?? "stdio").trim().toLowerCase() || "stdio";
+  if (transportRaw !== "stdio" && transportRaw !== "http") {
+    throw new ConfigError('MCP_TRANSPORT must be "stdio" or "http"');
+  }
+  const transport = transportRaw;
+
+  const authToken = env.MCP_AUTH_TOKEN?.trim() || undefined;
+  if (transport === "http") {
+    if (!authToken) {
+      throw new ConfigError("MCP_AUTH_TOKEN is required when MCP_TRANSPORT=http (generate one with: openssl rand -hex 32)");
+    }
+    if (authToken.length < MIN_AUTH_TOKEN_LENGTH) {
+      throw new ConfigError(`MCP_AUTH_TOKEN must be at least ${MIN_AUTH_TOKEN_LENGTH} characters`);
+    }
+  }
+
   return {
     baseUrl,
     apiAccessToken,
@@ -119,6 +149,10 @@ export function loadConfig(env: Env = process.env): AppConfig {
       CONFIG_DEFAULTS.maxMessages,
       CONFIG_BOUNDS.maxMessages
     ),
+    transport,
+    httpHost: env.MCP_HTTP_HOST?.trim() || CONFIG_DEFAULTS.httpHost,
+    httpPort: parseIntInRange("MCP_HTTP_PORT", env.MCP_HTTP_PORT, CONFIG_DEFAULTS.httpPort, CONFIG_BOUNDS.httpPort),
+    authToken,
   };
 }
 
