@@ -3,10 +3,13 @@ node_modules/
 
 # Build output
 dist/
+coverage/
 
-# Environment variables
+# Environment variables / secrets (keep the example tracked)
 .env
-.env.local
+.env.*
+*.env
+!.env.example
 
 # TypeScript
 *.tsbuildinfo
